@@ -4,7 +4,7 @@ date: 2026-11-25T13:55:00+08:00
 lastmod: 2026-12-01
 draft: false
 slug: serialbot-cli-terminal-and-ci
-description: SerialBot 命令行版的使用记录：通过 SSH 看串口和波形，复用桌面版的脚本与协议文件，给 Agent 提供 MCP 服务，再把检查接进 CI。按 v0.3.0-beta.7 更新帧解析、错误提示和文件传输说明，也聊聊本地等待和查询怎样减少重复日志输入。
+description: SerialBot 命令行版的使用记录：通过 SSH 看串口和波形，复用测试脚本，用同一份协议描述解析数据、按字段值组帧，再接入 MCP 和 CI。按 v0.3.0-beta.9 更新，也聊聊少读重复日志和反复检查设备时需要处理的事情。
 tags:
   - 嵌入式
   - 串口
@@ -30,22 +30,24 @@ categories:
 
 *文中的界面截图来自项目新版 README 的演示环境，不是本文新做的真机测试记录。截图里的 `/tmp/ttyESP`、`/tmp/ttyGPS` 是演示端口，使用时要换成自己的设备。*
 
-这篇按 2026 年 12 月 1 日的 README、官网和最新发布版 `v0.3.0-beta.7` 整理。多串口、波形、协议解析、测试序列都能在不接 AI 的时候使用；接上 AI 之后，设备该执行哪些步骤、什么结果才算通过，仍然由项目自己定义。
+这篇按 2026 年 12 月 1 日的 README、官网和最新发布版 `v0.3.0-beta.9` 整理。这次又补上了按字段值组帧：同一份协议描述，接收时用来拆数据，发送时也能用来拼数据、算校验，不用再手动改一长串 HEX。
+
+这些功能不接 AI 也能用。接上 Agent 之后，设备该执行哪些步骤、什么结果才算通过，仍然由项目自己定义。
 
 ## 0x01 安装，先把串口打开
 
-CLI 和桌面版分别打包，App 安装包里不含 CLI。到 [Releases 页面](https://github.com/jerry-token/serialbot/releases/tag/v0.3.0-beta.7) 找文件名带 `serialbot-cli` 的包：
+CLI 和桌面版分别打包，App 安装包里不含 CLI。到 [Releases 页面](https://github.com/jerry-token/serialbot/releases/tag/v0.3.0-beta.9) 找文件名带 `serialbot-cli` 的包：
 
 | 系统 | 文件 |
 |---|---|
-| Windows x64 | `serialbot-cli-0.3.0-beta.7-windows-x64.zip` |
-| macOS Intel / Apple Silicon | `serialbot-cli-0.3.0-beta.7-macos-universal.tar.gz` |
-| Debian / Ubuntu x64、arm64 | `serialbot-cli-0.3.0-beta.7-linux-amd64.deb` / `serialbot-cli-0.3.0-beta.7-linux-arm64.deb` |
-| 其他 Linux x64、arm64 | `serialbot-cli-0.3.0-beta.7-linux-x64.tar.gz` / `serialbot-cli-0.3.0-beta.7-linux-arm64.tar.gz` |
+| Windows x64 | `serialbot-cli-0.3.0-beta.9-windows-x64.zip` |
+| macOS Intel / Apple Silicon | `serialbot-cli-0.3.0-beta.9-macos-universal.tar.gz` |
+| Debian / Ubuntu x64、arm64 | `serialbot-cli-0.3.0-beta.9-linux-amd64.deb` / `serialbot-cli-0.3.0-beta.9-linux-arm64.deb` |
+| 其他 Linux x64、arm64 | `serialbot-cli-0.3.0-beta.9-linux-x64.tar.gz` / `serialbot-cli-0.3.0-beta.9-linux-arm64.tar.gz` |
 
-Windows 解压后把程序放进 PATH；Debian / Ubuntu 可以用 `sudo apt install ./serialbot-cli-0.3.0-beta.7-linux-amd64.deb` 安装，包里也带命令补全。macOS 还没做公证，确认是从官方 Release 下载后，按发布说明处理隔离提示。
+Windows 解压后把程序放进 PATH；Debian / Ubuntu 可以用 `sudo apt install ./serialbot-cli-0.3.0-beta.9-linux-amd64.deb` 安装，包里也带命令补全。macOS 还没做公证，确认是从官方 Release 下载后，按发布说明处理隔离提示。
 
-也可以从源码安装。不过下面这条命令跟随仓库当前代码，不固定在 beta.7；要复现同一套测试环境，还是先记好实际使用的版本：
+也可以从源码安装。不过下面这条命令跟随仓库当前代码，不固定在 beta.9；要复现同一套测试环境，还是先记好实际使用的版本：
 
 ```sh
 cargo install --git https://github.com/jerry-token/serialbot serialbot-cli
@@ -167,7 +169,7 @@ serialbot-cli run /dev/ttyUSB0 tests/board-check.txt \
 
 结束后会统计完成、通过和失败的轮数，最短、平均、最长耗时只算通过的轮次。有一轮超时，后面再通过也不会抹掉前面的失败，最后仍返回非零退出码。
 
-beta.7 还改了一个失败提示：端口只是拒绝某一步，例如没有控制线的端口不支持 `dtr`，以前也可能被报成“设备已断开”。现在会给出步骤失败及原因，方便区分是连接掉了，还是这一步在当前端口上做不了。两种情况在 `run` 中都可能返回 4，排查时还要看 stderr 的具体信息。
+如果某一步做不了，错误原因也要分清。例如没有控制线的端口不支持 `dtr`，不等于设备断开；这个误报在 beta.7 已修复。不过这两种情况在 `run` 中都可能返回 4，排查时还要看 stderr 的具体原因。
 
 桌面版和 CLI 的脚本共用 `serialbot-jobs`。在 App 测试序列面板里调好的文本脚本，可以直接交给 CLI；反过来，终端里维护的脚本也能放回面板运行。
 
@@ -196,7 +198,7 @@ Modbus RTU 会拆出从站、功能码、寄存器等内容并检查 CRC。SLCAN
 
 校验错、不完整、认不出来的数据也会显示出来。查通信问题时，这些记录不能只因为解析失败就丢掉。
 
-beta.7 修复了收发帧的显示顺序。比如一条 CRC 错误的应答还在等后续字节，下一条请求已经发出，以前这条应答可能显示到新请求后面，看起来像回包对应错了。现在会按帧的时间戳排列，桌面版、`monitor --decode` 和 MCP 都使用这份修复。
+收发帧按时间戳排列。一条坏 CRC 应答即使因为等后续字节而延迟解析，也不会被排到更晚的请求后面，让人误以为回包对应错了。这个问题在 beta.7 修复，桌面版、CLI 和 MCP 用的是同一份解析实现。
 
 另外，`--decode` 只解释收到的数据，不会自动轮询 Modbus 设备；`--until` 匹配的仍然是原始接收字节，不是解析字段的判断表达式。
 
@@ -229,15 +231,40 @@ summary = true
 serialbot-cli monitor /dev/ttyUSB0 --decode ./temperature.toml --json
 ```
 
-按这个示例，`AA 55 81 E7 00 67` 里的温度原始值是 231，乘上 `0.1` 显示为 23.1 °C，SUM8 是 `67`。长度可变、条件字段、枚举、位域、数组等写法，见[自定义协议说明](https://github.com/jerry-token/serialbot/blob/ca25bab7c5905ee6e9b15a7bf00bad7ad0b8c9ef/docs/protocols.zh-CN.md)。
+按这个示例，`AA 55 81 E7 00 67` 里的温度原始值是 231，乘上 `0.1` 显示为 23.1 °C，SUM8 是 `67`。长度可变、条件字段、枚举、位域、数组等写法，见[自定义协议说明](https://github.com/jerry-token/serialbot/blob/ea0468a7e6616b127a7e28d815abe4278fb12d88/docs/protocols.zh-CN.md)。
 
 ![桌面版协议编辑器演示：左侧编辑 TOML，右侧粘贴字节查看解析预览，其中一帧通过校验，另一帧校验失败](/images/serialbot-cli/protocol-editor-dark.png)
 
-上图是桌面版的编辑器，用的是另一份协议示例，不是前面那个六字节 SUM8 协议。可以在左边改描述、右边粘贴字节，看字段和校验是否符合预期，再把调好的文件放到测试机上。
+上图是桌面版协议编辑器的解析预览，用的是另一份协议示例，不是前面那个六字节 SUM8 协议。可以在左边改描述、右边粘贴字节，看字段和校验是否符合预期，再把调好的文件放到测试机上。
 
-桌面版的帧解析窗口可以回看已经收到的数据，把数值字段画成曲线。beta.7 也修了窗口选错会话的问题，现在打开的是当前查看的会话。CLI 和 Agent 则按同一份协议文件读取，不用另抄一份字段偏移和换算公式。
+帧解析窗口打开当前查看的会话，也可以回看已经收到的数据，把数值字段画成曲线；早期选错会话的问题已在 beta.7 修复。CLI 和 Agent 按同一份文件读，不用另抄字段偏移和换算公式。
 
-至于这个温度是不是合理、数据是不是来自刚烧进去的固件，还得有实际参照和项目自己的检查条件。协议校验通过只说明这一帧符合描述。
+beta.9 又把这份描述反过来用在了发送上。比如上面的 `temperature.toml`，按字段填写命令和温度值就能组帧：
+
+```sh
+serialbot-cli send /dev/ttyUSB0 --frame ./temperature.toml \
+  --field cmd=0x81 --field temp=23.1
+```
+
+按前面的约定，这组值对应 `AA 55 81 E7 00 67`。`temp=23.1` 填的是缩放后的温度值，编码时按 `scale = 0.1` 换回整数 231，再按小端写入。要直接填写原始值，可以用 `temp=0xE7`。最后的 SUM8 由程序算，不用自己再追加。
+
+Modbus 请求也有现成模板，例如从地址 0 读两个保持寄存器：
+
+```sh
+serialbot-cli send /dev/ttyUSB0 --frame template:modbus-requests \
+  --field slave=1 --field 'function=Read holding registers' \
+  --field register=0 --field 'count or value=2'
+```
+
+它对应 `01 03 00 00 00 02 C4 0B`。字段名称里有空格的，要像上面一样加引号。这里的 `template:modbus-requests` 是用来组帧的协议描述，和接收时选择的 `--decode modbus-rtu` 不是一个名字，不能直接互换。
+
+桌面版在帧解析窗口点「组帧…」，同样可以选协议、填字段、看生成的 HEX 和解析预览，再发送或复制十六进制。协议编辑器也能「从模板开始」：除了 Modbus 请求，还有 STX/ETX 加 BCC、定长加累加和、长度加 CRC-CCITT，以及示例协议，共五个模板，可以按自己的格式改。选模板会替换当前描述，已有修改要先保存。
+
+描述里可推导的长度和个数字段留空时会自动计算，位域也能写回对应字节。字段有枚举名称时，可以填名称或数字；字节字段填 HEX，文本和数组的写法见协议文档。注意没填的普通数值默认是 0，字节、文本默认空，不会因为少填一个业务字段就都报错，发送前仍要核对。
+
+`--frame` 不能和普通文本、`--hex`、`--file`、`--checksum` 混用。字段不存在、数值放不下等问题会在打开串口前报错，退出码为 2。组好并发出这一帧，也不等于设备执行成功，回复还得另外检查；需要在同一次打开里等回复，可以配合 `--expect`，匹配的仍然是接收字节。
+
+至于温度是否合理、收到的数据是不是来自刚烧进去的固件，还得有实际参照和项目自己的检查条件。协议一致，只是其中一项检查。
 
 ## 0x06 给 bootloader 传文件
 
@@ -251,7 +278,7 @@ serialbot-cli send /dev/ttyUSB0 --file firmware.bin --protocol ymodem
 
 单独用 `--file`，发的还是文件原始字节；加上 `--protocol` 才会处理握手和块确认，这时候不能再叠加普通发送的 `--expect`、`--checksum`、`--print`。在 `open` 或 `tui` 里也能用 `/send-file --ymodem firmware.bin`，不用先退出。
 
-beta.7 修了这里两个反馈和时序问题：在 `open`、`tui` 中，小文件可能已经发完，却没有显示“已发送”；XMODEM/YMODEM 接收方在任务刚启动时立刻应答，也可能被漏掉。现在分别修正了完成状态和起始接收游标。
+在 `open`、`tui` 中，小文件发完却没显示“已发送”、XMODEM/YMODEM 任务刚启动时漏掉快速应答，这两个问题已经在 beta.7 修复。当前版本使用修正后的完成状态和起始接收游标。
 
 发布说明记录了与 lrzsz 的互通测试，具体 MCU 的 bootloader 仍要实际验证。板子怎么进入下载模式、文件是否写入 flash、复位后从哪里启动，都由项目流程决定。传输完成之后，还得查版本、跑功能检查。
 
@@ -289,7 +316,7 @@ serialbot-cli mcp config gemini
 
 还支持 `claude-desktop`、`vscode`、`opencode`。片段输出到 stdout，默认文件位置和合并提示输出到 stderr。已有配置时，只合入 `serialbot` 那一项，不要覆盖整个文件。
 
-从 beta.6 开始，早期的 `mcp install` 改成了 `mcp config`，当前 beta.7 也是这个用法。它不会改写其他程序的配置文件，自己的设置和 token 仍会保存。`mcp stdio` 只负责桥接已经运行的服务，优先找 CLI，不可达时再找启用了 MCP 的桌面版，不会替你启动后台服务。
+从 beta.6 开始，早期的 `mcp install` 改成了 `mcp config`，当前 beta.9 仍是这个用法。它不会改写其他程序的配置文件，自己的设置和 token 仍会保存。`mcp stdio` 只负责桥接已经运行的服务，优先找 CLI，不可达时再找启用了 MCP 的桌面版，不会替你启动后台服务。
 
 桌面版和 CLI 共用 Rust 代码：`serialbot-core` 管会话和日志，`serialbot-jobs` 管脚本和传输，`serialbot-decode` 做解析，`serialbot-mcp` 提供工具。所以命令分组、文本脚本和协议描述可以复用。
 
@@ -312,6 +339,27 @@ Agent 也能读取解析结果。已有一个名为 `board` 的会话时，调�
 这里 `cursor: 0` 从仍然保留的最早日志开始，不代表这轮测试刚收到的数据。返回的 `frames` 有原始字节、方向、字段和校验状态；自定义协议可以写 `decode: "user:temperature"`，文件要放在服务所在机器的协议目录。
 
 后续要接着使用返回的游标，并检查 `missed`、`more`：缓冲有上限，读不到的历史数据不会凭空回来。读取预算 `max_bytes` 如果切开一帧，也可能得到不完整状态，需要从更早游标重读或加大预算，不能直接拿半帧判断设备错误。
+
+发送时，Agent 也能使用同一套组帧规则。比如调用 `io.write`，给已经打开的 `board` 会话发送前面那个 Modbus 请求：
+
+```json
+{
+  "session": "board",
+  "frame": {
+    "protocol": "template:modbus-requests",
+    "values": {
+      "slave": "1",
+      "function": "Read holding registers",
+      "register": "0",
+      "count or value": "2"
+    }
+  }
+}
+```
+
+`values` 里的值按字符串填写；用自己的协议则把 `protocol` 换成 `user:temperature` 等名称，文件仍要放在服务所在机器上。`frame` 和 `text`、`hex` 三选一，生成的字节照常经过 MCP 的操作确认流程，默认询问模式下不会绕过确认直接发送。
+
+这个例子只调用了 `io.write`，没有等待应答。可以接着用它返回的 `cursor` 等回复或读取解析结果；不能把发送成功当成设备已经执行成功。这样从读到写都按协议描述处理，Agent 不用自己对着 HEX 数字节、算长度和 CRC，具体填哪些字段还是要按设备协议来。
 
 这套确认只约束通过 SerialBot MCP 发出的操作，管不到 Agent 从另一个 shell 执行的命令。远程服务仍是明文 HTTP，没有 LAN 访问需求就保持仅本机监听。
 
@@ -394,11 +442,11 @@ Have fun~
 
 ## 参考资料
 
-1. [中文 README：CLI 用法、演示截图及模拟设备返回数据量对比](https://github.com/jerry-token/serialbot/blob/ca25bab7c5905ee6e9b15a7bf00bad7ad0b8c9ef/README.zh-CN.md)。
-2. [v0.3.0-beta.7 发布说明与下载](https://github.com/jerry-token/serialbot/releases/tag/v0.3.0-beta.7)。
-3. [serialbot-cli 源码](https://github.com/jerry-token/serialbot/tree/ca25bab7c5905ee6e9b15a7bf00bad7ad0b8c9ef/crates/serialbot-cli)、[共用测试序列实现](https://github.com/jerry-token/serialbot/blob/ca25bab7c5905ee6e9b15a7bf00bad7ad0b8c9ef/crates/serialbot-jobs/src/sequence.rs)。
-4. [自定义协议说明](https://github.com/jerry-token/serialbot/blob/ca25bab7c5905ee6e9b15a7bf00bad7ad0b8c9ef/docs/protocols.zh-CN.md)、[协议解析实现](https://github.com/jerry-token/serialbot/tree/ca25bab7c5905ee6e9b15a7bf00bad7ad0b8c9ef/crates/serialbot-decode)。
+1. [中文 README：CLI 用法、演示截图及模拟设备返回数据量对比](https://github.com/jerry-token/serialbot/blob/ea0468a7e6616b127a7e28d815abe4278fb12d88/README.zh-CN.md)。
+2. [v0.3.0-beta.9 发布说明与下载](https://github.com/jerry-token/serialbot/releases/tag/v0.3.0-beta.9)。
+3. [serialbot-cli 源码](https://github.com/jerry-token/serialbot/tree/ea0468a7e6616b127a7e28d815abe4278fb12d88/crates/serialbot-cli)、[共用测试序列实现](https://github.com/jerry-token/serialbot/blob/ea0468a7e6616b127a7e28d815abe4278fb12d88/crates/serialbot-jobs/src/sequence.rs)。
+4. [自定义协议说明](https://github.com/jerry-token/serialbot/blob/ea0468a7e6616b127a7e28d815abe4278fb12d88/docs/protocols.zh-CN.md)、[协议编解码实现](https://github.com/jerry-token/serialbot/tree/ea0468a7e6616b127a7e28d815abe4278fb12d88/crates/serialbot-decode)。
 5. [SerialBot 官网](https://serialbot.aiany.cc/zh/)。
 6. 上一篇：[做了一个 SerialBot，面向 AI 时代的嵌入式开发串口助手](/post/serialbot-agent-embedded-verification/)。
 
-*本文按仓库提交 `ca25bab7c5905ee6e9b15a7bf00bad7ad0b8c9ef`、v0.3.0-beta.7 发布说明及官网核对。截图来自项目演示环境，另外两张图为会话关系和 CI 流程示意；示例协议、设备命令和脚本需要按实际项目修改。返回数据量引用 README 的模拟设备记录，不是本文重新测得的模型 token 或费用。*
+*本文按仓库提交 `ea0468a7e6616b127a7e28d815abe4278fb12d88`、v0.3.0-beta.9 发布说明及官网核对。截图来自项目演示环境，另外两张图为会话关系和 CI 流程示意；示例协议、设备命令和脚本需要按实际项目修改。返回数据量引用 README 的模拟设备记录，不是本文重新测得的模型 token 或费用。*
